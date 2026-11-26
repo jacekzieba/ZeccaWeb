@@ -32,7 +32,7 @@ const refs: ImportReferenceData = {
   existingExternalImportIds: new Set(),
 };
 
-const HEADER = "date,portfolio,instrument,transactionType,quantity,price,grossAmount,currency,fees,taxes";
+const HEADER = "date,portfolio,instrument,transactionType,quantity,price,grossAmount,currency,fees,taxes,fxRateToBase";
 
 type Cells = Partial<Record<"date" | "portfolio" | "instrument" | "type" | "qty" | "price" | "gross" | "currency" | "fees" | "taxes", string>>;
 
@@ -44,7 +44,7 @@ function line(cells: Cells = {}) {
   };
   // Komórki z separatorem (kwota „1234,50”, portfel „Portfel, testowy”) idą w cudzysłowie.
   const quote = (cell: string) => (/[",]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell);
-  return [c.date, c.portfolio, c.instrument, c.type, c.qty, c.price, c.gross, c.currency, c.fees, c.taxes]
+  return [c.date, c.portfolio, c.instrument, c.type, c.qty, c.price, c.gross, c.currency, c.fees, c.taxes, c.currency === "PLN" ? "" : "4"]
     .map(quote)
     .join(",");
 }

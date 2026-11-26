@@ -13,6 +13,8 @@ export type ManualValuationInput = DatedValue & {
 };
 
 export type MarketQuoteInput = DatedValue & {
+  priceType?: "clean" | "dirty";
+  quality?: "fresh" | "stale" | "estimated" | "partial" | "unavailable";
   instrumentID: string;
   price: number;
   currency: string;
@@ -43,6 +45,7 @@ export type FxRateInput = DatedValue & {
 };
 
 export type InstrumentPrice = {
+  priceType?: "clean" | "dirty";
   value: number;
   currency: string;
   date: Date | null;
@@ -100,6 +103,7 @@ export function resolveInstrumentPrice(
       currency: marketQuote.currency,
       date: marketQuote.date,
       source: "market",
+      ...(marketQuote.priceType ? { priceType: marketQuote.priceType } : {}),
     };
   }
 

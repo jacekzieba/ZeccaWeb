@@ -33,11 +33,19 @@ test("shows macOS-style income records and supports fake-sync CRUD", async ({ pa
   await main.getByLabel("Edytuj").first().click();
   const editDialog = page.getByRole("dialog", { name: "Edycja zarobku" });
   await expect(editDialog).toBeVisible();
+  await expect(editDialog.getByLabel("Kwota w PLN", { exact: true })).toHaveCount(0);
+  const amount = editDialog.getByRole("textbox", { name: "Dochód (PLN)", exact: true });
+  await expect(amount).toHaveValue("12345");
+  await amount.fill("13579,25");
   await editDialog.getByPlaceholder("np. Wynagrodzenie, Faktura miesięczna").fill("E2E Salary edited");
   await editDialog.getByRole("button", { name: "Zapisz" }).click();
 
   await expect(main.getByText("E2E Salary edited")).toBeVisible();
   await expect(main.getByText("E2E Salary", { exact: true })).toBeHidden();
+  await expect(main.getByText(/\+13\s?579 zł/)).toBeVisible();
+  await main.getByLabel("Edytuj").first().click();
+  await expect(amount).toHaveValue("13579.25");
+  await editDialog.getByRole("button", { name: "Anuluj" }).click();
 
   await main.getByLabel("Usuń").first().click();
   await expect(main.getByText("Wpis usunięty lokalnie w fake sync.")).toBeVisible();

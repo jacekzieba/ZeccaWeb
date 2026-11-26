@@ -97,6 +97,8 @@ export type CashflowSummary = {
 };
 
 export type InvestorDataSnapshot = {
+  /** Actual external flows used by TWR/XIRR, including contribution-neutral transfers. */
+  externalFlowSeries?: ValuationPoint[];
   asOf: string;
   totalValue: number;
   monthlyChange: number;

@@ -1,3 +1,5 @@
+import { warsawCalendarDay } from "@/lib/calendar-date";
+
 // Pure financial-metric helpers shared by the dashboard, portfolio detail,
 // benchmark and reports views. These intentionally have no dependency on the
 // sync/decryption layer so they can be unit-tested in isolation.
@@ -27,9 +29,11 @@ const MS_PER_YEAR = 365.25 * 24 * 60 * 60 * 1000;
 export function computeXirr(cashflows: CashflowPoint[]): number | null {
   const flows = cashflows
     .filter((flow) => Number.isFinite(flow.amount) && flow.amount !== 0)
+    .map((flow) => ({ ...flow, date: warsawCalendarDay(flow.date) }))
     .sort((a, b) => a.date.getTime() - b.date.getTime());
 
   if (flows.length < 2) return null;
+  if (flows[0].date.getTime() === flows.at(-1)!.date.getTime()) return null;
   const hasPositive = flows.some((flow) => flow.amount > 0);
   const hasNegative = flows.some((flow) => flow.amount < 0);
   if (!hasPositive || !hasNegative) return null;

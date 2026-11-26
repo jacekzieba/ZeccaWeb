@@ -1,3 +1,4 @@
+import { warsawCalendarDay } from "@/lib/calendar-date";
 import { lowercaseUuids } from "@/sync/records/encrypted-records";
 import { z } from "zod";
 import { kindToAssetClass } from "@/domain/allocation/asset-class";
@@ -42,6 +43,9 @@ import {
   valueCashBalances,
   valueInstrumentPosition,
   type PositionAssetInput,
+  type PositionValuation,
+  type CalculationQuality,
+  type CalculationSource,
   type PositionValuationDataset,
   type FxRateInput,
 } from "@/domain/valuation/position-valuator";
@@ -242,6 +246,8 @@ const marketQuotePayloadSchema = z.object({
   instrumentID: z.string().uuid(),
   date: swiftDateSchema,
   price: z.number(),
+  quality: z.enum(["fresh", "stale", "estimated", "partial", "unavailable"]).optional(),
+  priceType: z.enum(["clean", "dirty"]).optional(),
   currency: z.string().min(1),
   source: z.string().optional(),
   previousClose: z.number().nullable().optional(),
@@ -400,6 +406,11 @@ type CostLeg = {
 };
 
 type PortfolioValuation = {
+  quality: CalculationQuality;
+  asOf: Date;
+  reasons: string[];
+  sources: CalculationSource[];
+  positions: Map<string, PositionValuation & { quantity: number; costBasis: number }>;
   totalValue: number;
   holdingsValue: number;
   cashValue: number;
@@ -477,7 +488,9 @@ export function buildInvestorDataSnapshot(
     openPositionStats,
   );
 
+  const externalFlowByDay = buildExternalFlowByDay(accounts, dataset, baseToPln);
   return {
+    externalFlowSeries: valuationSeries.map((point) => ({ ...point, value: externalFlowByDay.get(startOfLocalDay(toDate(point.date)).toISOString()) ?? 0 })),
     asOf: asOf.toISOString(),
     totalValue,
     monthlyChange,
@@ -667,14 +680,9 @@ function getTelemetrySettings(dataset: ParsedDataset): SnapshotSettings {
 /** Build a time-weighted-return index (growth of 100) from the valuation series,
  * removing the effect of deposits/withdrawals so the line reflects real
  * performance rather than how much capital was added. */
-function buildPerformanceSeries(
-  accounts: AccountPayload[],
-  dataset: ParsedDataset,
-  valuationSeries: InvestorDataSnapshot["valuationSeries"],
-  baseToPln: BaseToPln,
-): InvestorDataSnapshot["valuationSeries"] {
-  if (valuationSeries.length === 0) return [];
-
+function buildExternalFlowByDay(
+  accounts: AccountPayload[], dataset: ParsedDataset, baseToPln: BaseToPln,
+): Map<string, number> {
   const accountIds = new Set(accounts.map((account) => account.id));
   // Net capital flowing INTO the portfolio per calendar day (deposit +, withdrawal −).
   // Flows convert at their own date to match the already-converted valuation
@@ -688,6 +696,19 @@ function buildPerformanceSeries(
     const key = startOfLocalDay(toDate(transaction.date)).toISOString();
     flowByDay.set(key, (flowByDay.get(key) ?? 0) - converted); // −converted = into portfolio
   }
+
+  return flowByDay;
+}
+
+function buildPerformanceSeries(
+  accounts: AccountPayload[],
+  dataset: ParsedDataset,
+  valuationSeries: InvestorDataSnapshot["valuationSeries"],
+  baseToPln: BaseToPln,
+): InvestorDataSnapshot["valuationSeries"] {
+  if (valuationSeries.length === 0) return [];
+
+  const flowByDay = buildExternalFlowByDay(accounts, dataset, baseToPln);
 
   const dayKey = (iso: string) => startOfLocalDay(new Date(iso)).toISOString();
   let index = 100;
@@ -1016,7 +1037,7 @@ function buildXirrCashflows(
   for (const transaction of dataset.transactions) {
     if (!accountIds.has(transaction.portfolioID)) continue;
     if (toDate(transaction.date).getTime() > asOf.getTime()) continue;
-    const date = toDate(transaction.date);
+    const date = startOfLocalDay(toDate(transaction.date));
     // Convert each flow at its own date so XIRR is stated in the display
     // currency consistently with the (already converted) terminal value.
     const rate = baseToPln(date);
@@ -1028,7 +1049,7 @@ function buildXirrCashflows(
     }
   }
   if (terminalValue > EPSILON) {
-    cashflows.push({ date: asOf, amount: terminalValue });
+    cashflows.push({ date: startOfLocalDay(asOf), amount: terminalValue });
   }
   return cashflows;
 }
@@ -1156,9 +1177,9 @@ function computeCagrPct(
   const last = performanceSeries.at(-1);
   if (!first || !last || first.value <= EPSILON) return 0;
   const years =
-    (toDate(last.date).getTime() - toDate(first.date).getTime()) /
+    (warsawCalendarDay(toDate(last.date)).getTime() - warsawCalendarDay(toDate(first.date)).getTime()) /
     (365.25 * 24 * 60 * 60 * 1000);
-  if (years <= EPSILON) return computeTotalReturnPct(last.value, first.value);
+  if (years < 30 / 365.25) return 0;
   const growth = last.value / first.value;
   if (growth <= 0) return 0;
   return (Math.pow(growth, 1 / years) - 1) * 100;
@@ -1418,7 +1439,9 @@ function parseDataset(
 
   dataset.transactions.sort(
     (left, right) =>
-      toDate(left.date).getTime() - toDate(right.date).getTime(),
+      toDate(left.date).getTime() - toDate(right.date).getTime() ||
+      toDate(left.createdAt ?? 0).getTime() - toDate(right.createdAt ?? 0).getTime() ||
+      left.id.localeCompare(right.id),
   );
   // Wycena z tego samego dnia: wygrywa ostatnio zapisana (rozstrzyga resolver,
   // który przy równej dacie bierze ostatnią na liście).
@@ -1966,6 +1989,13 @@ function valuePortfolio(
   let fxEffect = 0;
   const costLegs: CostLeg[] = [];
   let positionCount = 0;
+  const positions: PortfolioValuation["positions"] = new Map();
+  const reasons = new Set<string>();
+  const sources: CalculationSource[] = [];
+  let quality: CalculationQuality = "fresh";
+  let valuationAsOf = asOf;
+  let unavailable = 0;
+  const severity = { fresh: 0, estimated: 1, stale: 2, partial: 3, unavailable: 4 };
   const currentRates = new Map<string, number>();
   const currentRate = (currency: string): number => {
     if (currency === "PLN") return 1;
@@ -1998,12 +2028,14 @@ function valuePortfolio(
     );
     const marketValue = valuation.marketValue;
 
-    if (marketValue <= EPSILON) {
-      continue;
-    }
-
-    holdingsValue += marketValue;
+    const costBefore = costBasis;
+    for (const reason of valuation.reasons) reasons.add(reason);
+    sources.push(...valuation.sources);
+    if (valuation.asOf < valuationAsOf) valuationAsOf = valuation.asOf;
+    if (marketValue <= EPSILON) unavailable++;
+    else if (valuation.quality !== "unavailable" && severity[valuation.quality] > severity[quality]) quality = valuation.quality;
     for (const lot of ledger.openLots.get(instrumentID) ?? []) {
+      if (currentRate(lot.currency) <= 0) continue;
       const nativeCost = lot.quantity * lot.costPerUnit;
       const costBase = lotBaseCost(lot, currentRate(lot.currency));
       // Efekt kursu: tylko partie z zapisanym kursem zakupu (bez niego nie wiadomo, czy kurs się
@@ -2023,6 +2055,9 @@ function valuePortfolio(
         costBaseAtCurrentFx: costBase + lotFxEffect,
       });
     }
+    positions.set(instrumentID, { ...valuation, quantity, costBasis: costBasis - costBefore });
+    if (marketValue <= EPSILON) continue;
+    holdingsValue += marketValue;
     positionCount += 1;
     const assetClass = assetClassLabel(asset?.kind);
     allocationValues.set(
@@ -2040,7 +2075,19 @@ function valuePortfolio(
     );
   }
 
+  let documentedCash = false;
+  for (const [currency, balance] of ledger.cashBalances) {
+    if (balance === 0) continue;
+    const fx = resolveFxRate(currency, valuationDataset.transactions, asOf, dataset.fxRates, { latestTransactionRate: dataset.useLatestTransactionFxRate });
+    if (fx.source === "missing") { unavailable++; reasons.add("missingFXRate"); }
+    else {
+      documentedCash = true;
+      if (currency !== "PLN") sources.push({ provenance: "provider", identifier: `fx:${currency}/PLN`, asOf });
+    }
+  }
+  if (unavailable) quality = positionCount || documentedCash ? "partial" : "unavailable";
   return {
+    quality, asOf: valuationAsOf, reasons: [...reasons].sort(), sources, positions,
     totalValue: holdingsValue + cashValue,
     holdingsValue,
     cashValue,
@@ -2106,6 +2153,8 @@ function toPositionValuationDataset(
         ...dataset.marketQuotes.map((quote) => ({
           instrumentID: quote.instrumentID,
           price: quote.price,
+          quality: quote.quality,
+          priceType: quote.priceType,
           currency: quote.currency,
           date: toDate(quote.date),
         })),
@@ -2128,7 +2177,9 @@ function toPositionValuationDataset(
     const resolved = resolveFxRate(currency, transactions, firstDate, dataset.fxRates, {
       latestTransactionRate: dataset.useLatestTransactionFxRate,
     });
-    if (resolved.source !== "missing") currenciesWithCoverage.add(currency);
+    if (resolved.source !== "missing" || resolveFxRate(currency, transactions, new Date(8_640_000_000_000_000), dataset.fxRates).source === "missing") {
+      currenciesWithCoverage.add(currency);
+    }
   }
 
   return {
@@ -2149,6 +2200,21 @@ function toPositionValuationDataset(
   };
 }
 
+function normalizeListedBondParams(raw: unknown): PositionAssetInput["listedBondParams"] {
+  const parsed = z.object({
+    issueDate: swiftDateSchema, maturityDate: swiftDateSchema, nominalValue: z.number().positive(),
+    rateType: z.enum(["fixed", "floating"]), couponRate: z.number(),
+    currentReferenceRate: z.number().default(0), marginOverBase: z.number().default(0),
+    couponFrequency: z.enum(["zero", "annual", "semiAnnual", "quarterly", "monthly"]),
+    couponDates: z.array(swiftDateSchema).default([]),
+    dayCount: z.enum(["actual365", "actualActual", "thirty360"]),
+    priceQuoteMode: z.enum(["percentOfNominal", "unitPrice"]),
+  }).safeParse(raw);
+  if (!parsed.success) return undefined;
+  const p = parsed.data;
+  return { ...p, issueDate: toDate(p.issueDate), maturityDate: toDate(p.maturityDate), couponDates: p.couponDates.map(toDate) };
+}
+
 function toPositionAssetInput(
   asset: AssetPayload | undefined,
 ): PositionAssetInput | undefined {
@@ -2158,7 +2224,9 @@ function toPositionAssetInput(
 
   return {
     kind: asset.kind,
+    symbol: asset.symbol,
     currency: asset.currency,
+    listedBondParams: normalizeListedBondParams(asset.listedBondParams),
     bondParams: asset.bondParams
       ? normalizeTreasuryBondParams(asset.symbol, {
           parserVersion: asset.bondParams.parserVersion,
@@ -2435,6 +2503,30 @@ function toDate(value: number | string) {
   }
 
   return new Date(value);
+}
+
+/** Complete production calculation result, including unavailable holdings
+ * and source quality; shared by certification and audit/export callers. */
+export function buildPortfolioValuation(
+  records: DecryptedRecord[], portfolioId: string, options: SnapshotBuildOptions = {},
+): PortfolioValuation {
+  const dataset = parseDataset(records, options);
+  const asOf = getAsOf(records, dataset, options);
+  return valuePortfolio(computeLedger(transactionsForPortfolio(dataset.transactions, portfolioId), asOf), dataset, asOf);
+}
+
+/** Canonical FIFO state for audit/export consumers. Uses the same decoding,
+ * ordering and replay as dashboard/detail, including native date encodings. */
+export function buildPortfolioLedger(
+  records: DecryptedRecord[],
+  portfolioId: string,
+  options: SnapshotBuildOptions = {},
+): Ledger {
+  const dataset = parseDataset(records, options);
+  return computeLedger(
+    transactionsForPortfolio(dataset.transactions, portfolioId),
+    getAsOf(records, dataset, options),
+  );
 }
 
 export function buildPortfolioDetail(

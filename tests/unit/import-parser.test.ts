@@ -26,8 +26,8 @@ describe("parseTransactionCsvImport", () => {
   it("parses valid transaction CSV rows into sync payloads", () => {
     const preview = parseTransactionCsvImport(
       [
-        "date,portfolio,instrument,transactionType,quantity,price,grossAmount,currency,fees,taxes",
-        "2026-05-17,IKE,AAPL,buy,2,190.5,381,USD,1,2",
+        "date,portfolio,instrument,transactionType,quantity,price,grossAmount,currency,fees,taxes,fxRateToBase",
+        "2026-05-17,IKE,AAPL,buy,2,190.5,381,USD,1,2,4",
         "18.05.2026,IKE,,cashDeposit,,,1000,PLN,0,0",
       ].join("\n"),
       references,

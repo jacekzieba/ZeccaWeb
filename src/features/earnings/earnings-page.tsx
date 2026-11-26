@@ -1315,7 +1315,7 @@ function EarningModal({
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
-          <Field label={EMPLOYMENT_TYPE_AMOUNT_LABEL[draft.employmentType]}>
+          <Field label={`${EMPLOYMENT_TYPE_AMOUNT_LABEL[draft.employmentType]} (${draft.currency})`}>
             <input value={draft.enteredAmount} onChange={(event) => setDraft({ ...draft, enteredAmount: event.target.value, plnAmount: draft.currency === "PLN" ? event.target.value : draft.plnAmount })} style={{ ...v2InputStyle, paddingLeft: 12 }} inputMode="decimal" />
           </Field>
           <Field label="Waluta">
@@ -1327,12 +1327,16 @@ function EarningModal({
               options={CURRENCIES.map((currency) => ({ value: currency, label: currency }))}
             />
           </Field>
-          <Field label="Kwota w PLN">
-            <input value={draft.plnAmount} disabled={draft.currency === "PLN"} onChange={(event) => { setManualPLN(true); setDraft({ ...draft, plnAmount: event.target.value }); }} style={{ ...v2InputStyle, paddingLeft: 12 }} inputMode="decimal" />
-          </Field>
-          <Field label="Kurs do PLN">
-            <input value={draft.fxRateToPLN} disabled={draft.currency === "PLN"} onChange={(event) => { setManualPLN(true); setDraft({ ...draft, fxRateToPLN: event.target.value }); }} style={{ ...v2InputStyle, paddingLeft: 12 }} inputMode="decimal" />
-          </Field>
+          {draft.currency !== "PLN" && (
+            <>
+              <Field label="Kwota w PLN">
+                <input value={draft.plnAmount} onChange={(event) => { setManualPLN(true); setDraft({ ...draft, plnAmount: event.target.value }); }} style={{ ...v2InputStyle, paddingLeft: 12 }} inputMode="decimal" />
+              </Field>
+              <Field label="Kurs do PLN">
+                <input value={draft.fxRateToPLN} onChange={(event) => { setManualPLN(true); setDraft({ ...draft, fxRateToPLN: event.target.value }); }} style={{ ...v2InputStyle, paddingLeft: 12 }} inputMode="decimal" />
+              </Field>
+            </>
+          )}
         </div>
 
         {draft.currency !== "PLN" && (

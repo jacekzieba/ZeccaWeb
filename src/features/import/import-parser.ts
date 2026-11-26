@@ -387,6 +387,17 @@ function parseTransactionRow(
   const targetCurrency = (values.targetcurrency ?? "").toUpperCase();
   const notes = values.notes || values.note || "";
   const externalImportID = values.externalimportid || "";
+  // Preserve the exchange format's ordering keys: otherwise a same-day sale
+  // exported before its buy can consume the wrong FIFO lots after reimport.
+  const timestamp = (value: string | undefined) => {
+    if (!value) return nowSwiftReferenceSeconds();
+    const millis = /^\d{4}-\d{2}-\d{2}T/.test(value) ? Date.parse(value) : NaN;
+    return Number.isFinite(millis) ? (millis - APPLE_REFERENCE_DATE_UNIX_MS) / 1000 : null;
+  };
+  const createdAt = timestamp(values.createdat);
+  const updatedAt = timestamp(values.updatedat);
+  if (createdAt == null) errors.push("Nieprawidłowa data utworzenia.");
+  if (updatedAt == null) errors.push("Nieprawidłowa data modyfikacji.");
   if (externalImportID && references.existingExternalImportIds?.has(externalImportID)) {
     errors.push("Transakcja o tym identyfikatorze importu już istnieje.");
   }
@@ -504,13 +515,17 @@ function parseTransactionRow(
     ...(externalImportID ? { externalImportID } : {}),
     ...transfer.fields,
     notes,
-    createdAt: nowSwiftReferenceSeconds(),
-    updatedAt: nowSwiftReferenceSeconds(),
+    createdAt,
+    updatedAt,
   };
   // Na koniec reguły natywnego TransactionValidator: wiersza, którego aplikacja
   // nie przyjmie z synchronizacji (np. zakup bez ceny), nie zapisujemy.
   if (errors.length === 0) {
     errors.push(...validateTransactionPayload(candidate).map((issue) => issue.message));
+  }
+  if ((transactionType === "buy" || transactionType === "sell") && currency !== "PLN" &&
+      (fxRateToBase == null || fxRateToBase <= 0)) {
+    errors.push(`Brakuje kursu FX dla ${currency} z dnia transakcji.`);
   }
   const payload = errors.length === 0 ? transactionPayloadSchema.parse(candidate) : null;
 

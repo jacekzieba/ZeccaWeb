@@ -1,3 +1,4 @@
+import { dirtyListedBondPrice, type ListedBondParamsInput } from "@/domain/valuation/listed-bond-valuator";
 import {
   resolveFxRate,
   resolveInstrumentPrice,
@@ -19,6 +20,7 @@ export type { FxRateInput } from "@/domain/valuation/price-resolver";
 
 
 export type BondParamsInput = {
+  fullCode?: string;
   parserVersion?: number;
   sourceURL?: string;
   earlyRedemptionFee?: number;
@@ -34,11 +36,14 @@ export type BondParamsInput = {
 };
 
 export type OpenLotInput = {
+  currency?: string;
   purchaseDate: Date;
   quantity: number;
 };
 
 export type PositionAssetInput = {
+  symbol?: string;
+  listedBondParams?: ListedBondParamsInput | null;
   kind: string;
   currency: string;
   bondParams?: BondParamsInput | null;
@@ -63,13 +68,19 @@ export type PositionValuationDataset = {
   referenceRates?: ReferenceRateSeries;
 };
 
-export type PositionValuation = {
+type PositionValuationValue = {
   price: number;
   currency: string;
   priceDate: Date | null;
   source: "manual" | "market" | "transaction" | "treasuryBond" | "missing";
   sourceLabel: string;
   marketValue: number;
+};
+
+export type CalculationQuality = "fresh" | "stale" | "estimated" | "partial" | "unavailable";
+export type CalculationSource = { provenance: "provider" | "manual" | "calculated"; identifier: string; asOf: Date };
+export type PositionValuation = PositionValuationValue & {
+  quality: CalculationQuality; reasons: string[]; asOf: Date; sources: CalculationSource[];
 };
 
 export function valueCashBalances(
@@ -119,7 +130,7 @@ export function valueInstrumentPosition(input: {
         );
 
     if (explicitPrice && explicitPrice.source !== "missing") {
-      return {
+      return qualifyPosition({
         price: explicitPrice.value,
         currency: explicitPrice.currency,
         priceDate: explicitPrice.date,
@@ -129,7 +140,7 @@ export function valueInstrumentPosition(input: {
           quantity *
           explicitPrice.value *
           fxRateForCurrency(explicitPrice.currency, dataset, asOf),
-      };
+      }, input);
     }
 
     const marketValue = lots.reduce(
@@ -147,14 +158,14 @@ export function valueInstrumentPosition(input: {
     );
     const price = quantity > 0 ? marketValue / quantity : 0;
 
-    return {
+    return qualifyPosition({
       price,
       currency: asset.currency,
       priceDate: asOf,
       source: "treasuryBond",
       sourceLabel: "Obligacja skarbowa",
       marketValue: marketValue * fxRateForCurrency(asset.currency, dataset, asOf),
-    };
+    }, input);
   }
 
   const price = resolveInstrumentPrice(
@@ -168,15 +179,66 @@ export function valueInstrumentPosition(input: {
     asOf,
   );
 
-  return {
-    price: price.value,
+  const unitPrice = asset?.kind === "listedBond" && asset.listedBondParams && price.priceType === "clean"
+    ? dirtyListedBondPrice(asset.listedBondParams, price.value, asOf)
+    : price.value;
+  return qualifyPosition({
+    price: unitPrice,
     currency: price.currency,
     priceDate: price.date,
     source: price.source,
     sourceLabel: priceSourceLabel(price.source),
     marketValue:
-      quantity * price.value * fxRateForCurrency(price.currency, dataset, asOf),
-  };
+      quantity * unitPrice * fxRateForCurrency(price.currency, dataset, asOf),
+  }, input);
+}
+
+function qualifyPosition(value: PositionValuationValue, input: Parameters<typeof valueInstrumentPosition>[0]): PositionValuation {
+  const { asset, dataset, asOf, lots } = input;
+  let quality: CalculationQuality = "fresh";
+  const reasons: string[] = [];
+  const sources: CalculationSource[] = [];
+  const valuationDate = value.priceDate ?? asOf;
+  if (value.source === "treasuryBond" && asset?.bondParams) {
+    sources.push({ provenance: "calculated", identifier: `treasury-bond:${asset.bondParams.fullCode ?? asset.symbol ?? ""}`, asOf });
+    const cpiDates = Object.keys(dataset.cpi ?? {}).sort();
+    if (cpiDates.length) sources.push({ provenance: "provider", identifier: "cpi", asOf: new Date(`${cpiDates.at(-1)}-01T00:00:00Z`) });
+    const referenceDate = dataset.referenceRates?.map((r) => r.date).sort((a, b) => +a - +b).at(-1);
+    if (referenceDate) sources.push({ provenance: "provider", identifier: "reference-rate", asOf: referenceDate });
+    const purchase = lots.reduce((first, lot) => lot.purchaseDate < first ? lot.purchaseDate : first, asOf);
+    if (treasuryBondMacroGaps(asset.bondParams, purchase, asOf, dataset.cpi, dataset.referenceRates)) {
+      quality = "estimated";
+      reasons.push("incompleteSeries");
+    }
+  } else if (value.source === "manual") {
+    quality = "estimated";
+    reasons.push("manualInput");
+    sources.push({ provenance: "manual", identifier: "manual-price", asOf: valuationDate });
+  } else if (value.price > 0) {
+    const quote = dataset.marketQuotes.filter((q) => q.instrumentID === input.instrumentID && +q.date <= +asOf)
+      .sort((a, b) => +a.date - +b.date).at(-1);
+    quality = quote?.quality ?? "fresh";
+    if (quality === "stale") reasons.push("staleInput");
+    if (quality === "estimated") reasons.push("fallbackMethod");
+    if (quality === "partial") reasons.push("incompleteSeries");
+    if (quality === "unavailable") reasons.push("missingPrice");
+    sources.push({ provenance: "provider", identifier: "market-price", asOf: valuationDate });
+  } else {
+    quality = "unavailable";
+    reasons.push("missingPrice");
+  }
+  const fx = resolveFxRate(value.currency, dataset.transactions, asOf, dataset.fxRates, { latestTransactionRate: dataset.useLatestTransactionFxRate });
+  if (value.price > 0 && fx.source === "missing") {
+    quality = "unavailable";
+    reasons.push("missingFXRate");
+  } else if (value.currency !== "PLN" && fx.source !== "missing") {
+    sources.push({ provenance: "provider", identifier: `fx:${value.currency}/PLN`, asOf });
+  }
+  if (quality !== "unavailable" && lots.some((lot) => lot.currency && resolveFxRate(lot.currency, dataset.transactions, asOf, dataset.fxRates).source === "missing")) {
+    quality = "partial";
+    reasons.push("missingFXRate");
+  }
+  return { ...value, marketValue: quality === "unavailable" ? 0 : value.marketValue, quality, reasons: [...new Set(reasons)].sort(), asOf: valuationDate, sources };
 }
 
 function priceSourceLabel(source: PositionValuation["source"]) {
