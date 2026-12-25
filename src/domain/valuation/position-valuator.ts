@@ -281,7 +281,7 @@ function dirtyTreasuryBondPrice(
   // import/refresh hour, and reads native dates (local midnight, i.e. the
   // previous day in UTC) as the day the user entered.
   const purchaseDay = warsawCalendarDay(purchaseDate);
-  const maturityDay = lotMaturityDay(params, purchaseDay);
+  const { startDay, maturityDay } = lotSchedule(params, purchaseDay);
   const valuationDay = warsawCalendarDay(asOf);
   const effectiveAsOf =
     valuationDay.getTime() < maturityDay.getTime() ? valuationDay : maturityDay;
@@ -291,7 +291,7 @@ function dirtyTreasuryBondPrice(
 
   // Retail bonds accrue from the day they were sold to the holder (emission
   // letter), so every lot runs its own schedule of interest periods.
-  let periodStart = purchaseDay;
+  let periodStart = startDay;
   let periodIndex = 0;
   let principal = params.nominalValue;
   let carriedInterest = 0;
@@ -302,7 +302,7 @@ function dirtyTreasuryBondPrice(
     // letter's schedule of interest periods), not a month after the previous
     // end: after February a purchase on the 31st returns to the 31st.
     // A bond shorter than a year (OTS) has a single period ending at maturity.
-    const scheduledEnd = addMonths(purchaseDay, periodMonths * (periodIndex + 1));
+    const scheduledEnd = addMonths(startDay, periodMonths * (periodIndex + 1));
     const periodEnd =
       scheduledEnd.getTime() < maturityDay.getTime() ? scheduledEnd : maturityDay;
     const annualRate =
@@ -340,16 +340,24 @@ function dirtyTreasuryBondPrice(
   return roundToGrosz(principal + carriedInterest);
 }
 
-/** A lot matures its full tenor after purchase; `maturityDate` of a series may
- * only name the month. Payloads without an issue date have no known tenor. */
-function lotMaturityDay(params: BondParamsInput, purchaseDay: Date) {
+/**
+ * First accrual day and maturity of a lot. It accrues from its purchase and
+ * matures its full tenor later; `maturityDate` of a series may only name the
+ * month. Retail bonds are sold only in the month of their series, so a lot dated
+ * over 30 days from the issue (e.g. a transfer without purchase history) has no
+ * known sale day and keeps the series schedule, as in the native app. Payloads
+ * without an issue date have no known tenor.
+ */
+function lotSchedule(params: BondParamsInput, purchaseDay: Date) {
   const maturityDay = warsawCalendarDay(params.maturityDate);
-  if (!params.issueDate) return maturityDay;
+  if (!params.issueDate) return { startDay: purchaseDay, maturityDay };
   const issueDay = warsawCalendarDay(params.issueDate);
+  const daysFromIssue = Math.abs(daysBetween(issueDay, purchaseDay));
+  if (daysFromIssue === 0 || daysFromIssue > 30) return { startDay: issueDay, maturityDay };
   const tenorMonths =
     (maturityDay.getUTCFullYear() - issueDay.getUTCFullYear()) * 12 +
     maturityDay.getUTCMonth() - issueDay.getUTCMonth();
-  return addMonths(purchaseDay, tenorMonths);
+  return { startDay: purchaseDay, maturityDay: addMonths(purchaseDay, tenorMonths) };
 }
 
 /**
@@ -368,7 +376,7 @@ export function treasuryBondMacroGaps(
   referenceRates?: ReferenceRateSeries,
 ): boolean {
   const purchaseDay = warsawCalendarDay(purchaseDate);
-  const maturityDay = lotMaturityDay(params, purchaseDay);
+  const { startDay, maturityDay } = lotSchedule(params, purchaseDay);
   const valuationDay = warsawCalendarDay(asOf);
   const effectiveAsOf =
     valuationDay.getTime() < maturityDay.getTime() ? valuationDay : maturityDay;
@@ -376,7 +384,7 @@ export function treasuryBondMacroGaps(
     return false;
   }
 
-  let periodStart = purchaseDay;
+  let periodStart = startDay;
   let periodIndex = 0;
   const periodMonths = params.interestPayment === "co miesiąc" ? 1 : 12;
 
@@ -385,7 +393,7 @@ export function treasuryBondMacroGaps(
       return true;
     }
     periodIndex += 1;
-    periodStart = addMonths(purchaseDay, periodMonths * periodIndex);
+    periodStart = addMonths(startDay, periodMonths * periodIndex);
   }
 
   return false;
