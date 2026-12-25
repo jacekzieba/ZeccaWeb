@@ -49,9 +49,9 @@ describe("decomposeBondCode", () => {
 });
 
 describe("bondCatalogueUrl", () => {
-  it("builds the current per-series slug", () => {
+  it("builds the per-series emission letter link", () => {
     expect(bondCatalogueUrl("EDO0736")).toBe(
-      "https://www.obligacjeskarbowe.pl/oferta-obligacji/obligacje-10-letnie-edo/edo0736/",
+      "https://www.obligacjeskarbowe.pl/listy-emisyjne?id=edo0736",
     );
   });
   it("returns null for a non-retail code", () => {
@@ -109,5 +109,51 @@ describe("parseBondEmissionLetter", () => {
 
   it("returns null when the headline rate is absent", () => {
     expect(parseBondEmissionLetter(letter("Brak danych"), "EDO0736")).toBeNull();
+  });
+});
+
+// Layout of the live offer pages since the 2026-12 site rebuild: a Next.js
+// payload with an offer table and a fee accordion.
+function offerPage(series: string, rate: string, fee: string): string {
+  const table = `<table><tbody><tr><td colspan="2"><p><strong>&nbsp;Co warto wiedzieć?</strong></p></td></tr>
+    <tr><td><p>&nbsp;Seria</p></td><td>&nbsp;${series}<br>&nbsp;<a href="/listy-emisyjne?id=${series.toLowerCase()}">Zobacz list emisyjny</a></td></tr>
+    <tr><td><p>&nbsp;Oprocentowanie</p></td><td>&nbsp;${rate}</td></tr>
+    <tr><td><p>&nbsp;Kapitalizacja odsetek:</p></td><td>&nbsp;roczna</td></tr></tbody></table>`;
+  const structure_rendered = [
+    { type: "layout100", children: [{ type: "wysiwyg", content: table }] },
+    { type: "layout100", children: [{ type: "accordion", positions: [
+      { type: "accordion_position", title: "Charakterystyka", content: "<p>Oprocentowanie wynosi 9,99%.</p>" },
+      { type: "accordion_position", title: "Wcześniejsze zakończenie oszczędzania", content: fee },
+    ] }] },
+  ];
+  const data = { props: { pageProps: { data: { page_structure: { structure_rendered } } } } };
+  return `<html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(data)}</script></body></html>`;
+}
+
+describe("parseBondEmissionLetter on the 2026-12 offer page", () => {
+  const ROD1238 = offerPage(
+    "ROD1238",
+    "5,60% w pierwszym rocznym okresie odsetkowym, w kolejnych rocznych okresach odsetkowych: marża 2,50% + inflacja, z roczną kapitalizacją odsetek.",
+    "<p>Dla emisji zakupionych do 31 sierpnia 2024 r. opłata wynosi 2,00 zł od każdej obligacji dwunastoletniej. Dla emisji zakupionych od 1 września 2024 r. opłata wynosi 3,00 zł od każdej obligacji dwunastoletniej.</p>",
+  );
+
+  it("parses ROD1238 with the fee that applies to its issue date", () => {
+    const params = parseBondEmissionLetter(ROD1238, "ROD1238")!;
+    expect(params).toMatchObject({
+      firstPeriodRate: 5.6,
+      subsequentBase: "inflacja",
+      marginOverBase: 2.5,
+      earlyRedemptionFee: 3,
+    });
+    expect(params.issueDate!.toISOString()).toBe("2026-12-01T00:00:00.000Z");
+    expect(params.maturityDate.toISOString()).toBe("2038-12-01T00:00:00.000Z");
+  });
+
+  it("never takes the current offer's rates for another series of the family", () => {
+    expect(parseBondEmissionLetter(ROD1238, "ROD1138")).toBeNull();
+  });
+
+  it("returns null when the page has no offer data", () => {
+    expect(parseBondEmissionLetter("<html><body>404</body></html>", "ROD1238")).toBeNull();
   });
 });

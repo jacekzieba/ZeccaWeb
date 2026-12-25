@@ -281,7 +281,7 @@ function dirtyTreasuryBondPrice(
   // import/refresh hour, and reads native dates (local midnight, i.e. the
   // previous day in UTC) as the day the user entered.
   const purchaseDay = warsawCalendarDay(purchaseDate);
-  const maturityDay = warsawCalendarDay(params.maturityDate);
+  const maturityDay = lotMaturityDay(params, purchaseDay);
   const valuationDay = warsawCalendarDay(asOf);
   const effectiveAsOf =
     valuationDay.getTime() < maturityDay.getTime() ? valuationDay : maturityDay;
@@ -289,22 +289,20 @@ function dirtyTreasuryBondPrice(
     return params.nominalValue;
   }
 
-  // A lot's purchase date decides whether it is held, but the bond's coupon
-  // schedule and capitalization have been running since the issue date. Old
-  // payloads without this field retain the legacy purchase-date fallback.
-  const scheduleStart = params.issueDate ? warsawCalendarDay(params.issueDate) : purchaseDay;
-  let periodStart = scheduleStart;
+  // Retail bonds accrue from the day they were sold to the holder (emission
+  // letter), so every lot runs its own schedule of interest periods.
+  let periodStart = purchaseDay;
   let periodIndex = 0;
   let principal = params.nominalValue;
   let carriedInterest = 0;
   const periodMonths = params.interestPayment === "co miesiąc" ? 1 : 12;
 
   while (periodStart.getTime() < effectiveAsOf.getTime()) {
-    // Period k ends at issue + (k+1) months, clamped to the month end (issue
+    // Period k ends at purchase + (k+1) months, clamped to the month end (issue
     // letter's schedule of interest periods), not a month after the previous
     // end: after February a purchase on the 31st returns to the 31st.
     // A bond shorter than a year (OTS) has a single period ending at maturity.
-    const scheduledEnd = addMonths(scheduleStart, periodMonths * (periodIndex + 1));
+    const scheduledEnd = addMonths(purchaseDay, periodMonths * (periodIndex + 1));
     const periodEnd =
       scheduledEnd.getTime() < maturityDay.getTime() ? scheduledEnd : maturityDay;
     const annualRate =
@@ -342,6 +340,18 @@ function dirtyTreasuryBondPrice(
   return roundToGrosz(principal + carriedInterest);
 }
 
+/** A lot matures its full tenor after purchase; `maturityDate` of a series may
+ * only name the month. Payloads without an issue date have no known tenor. */
+function lotMaturityDay(params: BondParamsInput, purchaseDay: Date) {
+  const maturityDay = warsawCalendarDay(params.maturityDate);
+  if (!params.issueDate) return maturityDay;
+  const issueDay = warsawCalendarDay(params.issueDate);
+  const tenorMonths =
+    (maturityDay.getUTCFullYear() - issueDay.getUTCFullYear()) * 12 +
+    maturityDay.getUTCMonth() - issueDay.getUTCMonth();
+  return addMonths(purchaseDay, tenorMonths);
+}
+
 /**
  * Whether any coupon period contributing to a bond's value up to `asOf` lacked
  * the macro reading it needed (CPI or NBP reference rate), so its rate fell back
@@ -358,7 +368,7 @@ export function treasuryBondMacroGaps(
   referenceRates?: ReferenceRateSeries,
 ): boolean {
   const purchaseDay = warsawCalendarDay(purchaseDate);
-  const maturityDay = warsawCalendarDay(params.maturityDate);
+  const maturityDay = lotMaturityDay(params, purchaseDay);
   const valuationDay = warsawCalendarDay(asOf);
   const effectiveAsOf =
     valuationDay.getTime() < maturityDay.getTime() ? valuationDay : maturityDay;
@@ -366,8 +376,7 @@ export function treasuryBondMacroGaps(
     return false;
   }
 
-  const scheduleStart = params.issueDate ? warsawCalendarDay(params.issueDate) : purchaseDay;
-  let periodStart = scheduleStart;
+  let periodStart = purchaseDay;
   let periodIndex = 0;
   const periodMonths = params.interestPayment === "co miesiąc" ? 1 : 12;
 
@@ -376,7 +385,7 @@ export function treasuryBondMacroGaps(
       return true;
     }
     periodIndex += 1;
-    periodStart = addMonths(scheduleStart, periodMonths * periodIndex);
+    periodStart = addMonths(purchaseDay, periodMonths * periodIndex);
   }
 
   return false;

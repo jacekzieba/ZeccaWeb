@@ -1506,10 +1506,10 @@ describe("InvestorDataSnapshot mapper", () => {
     });
     // ROD0338 is a catalogued issue, so the verified first-period rate (5.85%)
     // from the known-issues table overrides the stale payload — matching the
-    // native TreasuryBondIssueCatalog. The coupon schedule begins on the
-    // issue date (2026-03-27), not the later purchase: 49 days to 2026-05-15.
-    expect(instruments[0]?.lastPrice).toBe(100.79);
-    expect(instruments[0]?.marketValue).toBe(5_039.5);
+    // native TreasuryBondIssueCatalog. Interest accrues from the purchase
+    // (2026-04-01), not the issue date: 44 days to 2026-05-15.
+    expect(instruments[0]?.lastPrice).toBe(100.71);
+    expect(instruments[0]?.marketValue).toBe(5_035.5);
     expect(instruments[0]).toMatchObject({
       valuationSource: "treasuryBond",
       valuationSourceLabel: "Obligacja skarbowa",

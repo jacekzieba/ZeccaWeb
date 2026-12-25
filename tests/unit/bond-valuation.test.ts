@@ -129,26 +129,34 @@ describe("treasury bond inflation-indexed valuation", () => {
     expect(rate).toBe(6.4);
   });
 
-  it("anchors accrual periods to the issue date, not a later purchase date", () => {
-    const issueDate = new Date("2025-01-01T00:00:00.000Z");
-    const price = unitPrice(
-      {
-        issueDate,
-        maturityDate: new Date("2027-01-01T00:00:00.000Z"),
-        nominalValue: 100,
-        firstPeriodRate: 12,
-        subsequentBase: "stałe",
-        marginOverBase: 12,
-        capitalization: "brak",
-        interestPayment: "przy wykupie",
-      },
-      // Acquisition controls when the lot is held, but cannot reset an
-      // already-issued bond's coupon calendar.
-      new Date("2025-07-01T00:00:00.000Z"),
-      new Date("2025-10-01T00:00:00.000Z"),
-    );
+  // List emisyjny ROD1238, ust. 8: odsetki "poczynając od dnia jej sprzedaży".
+  describe("bond bought mid-month, with the series dated to the 1st", () => {
+    const params: BondParamsInput = {
+      ...inflationParams("2038-12-01T00:00:00.000Z", 5.6, 2.5),
+      issueDate: new Date("2026-12-01T00:00:00.000Z"),
+    };
+    const purchase = new Date("2026-12-22T00:00:00.000Z");
 
-    expect(price).toBe(108.98);
+    it("accrues from the purchase date", () => {
+      // 100 × 5,60% × 3/365 = 0,046
+      expect(unitPrice(params, purchase, new Date("2026-12-25T00:00:00.000Z"))).toBe(100.05);
+      // Pełny pierwszy okres kończy się w rocznicę zakupu.
+      expect(unitPrice(params, purchase, new Date("2027-12-22T00:00:00.000Z"))).toBe(105.6);
+    });
+
+    it("matures the full tenor after the purchase date", () => {
+      const fixed: BondParamsInput = {
+        ...params,
+        maturityDate: new Date("2028-12-01T00:00:00.000Z"),
+        firstPeriodRate: 10,
+        subsequentBase: "stałe",
+        marginOverBase: 10,
+      };
+      // 110 + 110 × 10% × 354/365: w grudniu odsetki jeszcze narastają.
+      expect(unitPrice(fixed, purchase, new Date("2028-12-10T00:00:00.000Z"))).toBe(120.64);
+      expect(unitPrice(fixed, purchase, new Date("2028-12-22T00:00:00.000Z"))).toBe(121);
+      expect(unitPrice(fixed, purchase, new Date("2029-06-01T00:00:00.000Z"))).toBe(121);
+    });
   });
 });
 
