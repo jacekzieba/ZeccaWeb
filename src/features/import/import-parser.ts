@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "@/lib/zod";
 import { AMOUNT_MAGNITUDE_CAP } from "@/lib/parse-amount";
 import { utcDateOrNull } from "@/lib/calendar-date";
 import type { OversellInput } from "@/domain/ledger/oversell";

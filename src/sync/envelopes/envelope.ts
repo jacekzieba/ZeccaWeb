@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "@/lib/zod";
 import type { RecordType } from "@/domain/models/investor-data";
 
 export const recordTypeSchema = z.enum([

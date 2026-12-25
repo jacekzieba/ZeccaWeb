@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  treasuryBondMacroGaps,
   valueInstrumentPosition,
   type BondParamsInput,
   type PositionValuationDataset,
@@ -129,26 +130,59 @@ describe("treasury bond inflation-indexed valuation", () => {
     expect(rate).toBe(6.4);
   });
 
-  it("anchors accrual periods to the issue date, not a later purchase date", () => {
-    const issueDate = new Date("2025-01-01T00:00:00.000Z");
-    const price = unitPrice(
-      {
-        issueDate,
-        maturityDate: new Date("2027-01-01T00:00:00.000Z"),
-        nominalValue: 100,
-        firstPeriodRate: 12,
-        subsequentBase: "stałe",
-        marginOverBase: 12,
-        capitalization: "brak",
-        interestPayment: "przy wykupie",
-      },
-      // Acquisition controls when the lot is held, but cannot reset an
-      // already-issued bond's coupon calendar.
-      new Date("2025-07-01T00:00:00.000Z"),
-      new Date("2025-10-01T00:00:00.000Z"),
-    );
+  // List emisyjny ROD1238, ust. 8: odsetki "poczynając od dnia jej sprzedaży".
+  describe("bond bought mid-month, with the series dated to the 1st", () => {
+    const params: BondParamsInput = {
+      ...inflationParams("2038-12-01T00:00:00.000Z", 5.6, 2.5),
+      issueDate: new Date("2026-12-01T00:00:00.000Z"),
+    };
+    const purchase = new Date("2026-12-22T00:00:00.000Z");
 
-    expect(price).toBe(108.98);
+    it("accrues from the purchase date", () => {
+      // 100 × 5,60% × 3/365 = 0,046
+      expect(unitPrice(params, purchase, new Date("2026-12-25T00:00:00.000Z"))).toBe(100.05);
+      // Pełny pierwszy okres kończy się w rocznicę zakupu.
+      expect(unitPrice(params, purchase, new Date("2027-12-22T00:00:00.000Z"))).toBe(105.6);
+    });
+
+    it("matures the full tenor after the purchase date", () => {
+      const fixed: BondParamsInput = {
+        ...params,
+        maturityDate: new Date("2028-12-01T00:00:00.000Z"),
+        firstPeriodRate: 10,
+        subsequentBase: "stałe",
+        marginOverBase: 10,
+      };
+      // 110 + 110 × 10% × 354/365: w grudniu odsetki jeszcze narastają.
+      expect(unitPrice(fixed, purchase, new Date("2028-12-10T00:00:00.000Z"))).toBe(120.64);
+      expect(unitPrice(fixed, purchase, new Date("2028-12-22T00:00:00.000Z"))).toBe(121);
+      expect(unitPrice(fixed, purchase, new Date("2029-06-01T00:00:00.000Z"))).toBe(121);
+    });
+  });
+
+  // Obligacje detaliczne sprzedaje się tylko w miesiącu serii. Późniejsza data
+  // partii to np. transfer bez historii zakupu, więc obowiązuje kalendarz serii.
+  it("keeps the series schedule for a lot dated outside the sale month", () => {
+    const params: BondParamsInput = {
+      issueDate: new Date("2025-01-01T00:00:00.000Z"),
+      maturityDate: new Date("2027-01-01T00:00:00.000Z"),
+      nominalValue: 100,
+      firstPeriodRate: 12,
+      subsequentBase: "inflacja",
+      marginOverBase: 12,
+      capitalization: "brak",
+      interestPayment: "przy wykupie",
+    };
+    const transfer = new Date("2025-07-01T00:00:00.000Z");
+    expect(unitPrice(params, transfer, new Date("2025-10-01T00:00:00.000Z"))).toBe(108.98);
+    // Wykup w terminie serii: 12% + (CPI 2025-11 2,4% + 12%), bez dalszych odsetek.
+    expect(unitPrice(params, transfer, new Date("2027-01-01T00:00:00.000Z"))).toBe(126.4);
+    expect(unitPrice(params, transfer, new Date("2027-06-01T00:00:00.000Z"))).toBe(126.4);
+    // Drugi okres serii zaczyna się 1.01.2026, a nie w rocznicę transferu.
+    const nbp = { ...params, subsequentBase: "stopa referencyjna NBP" };
+    const hasGaps = (asOf: string) => treasuryBondMacroGaps(nbp, transfer, new Date(asOf), undefined, []);
+    expect(hasGaps("2025-12-31T00:00:00.000Z")).toBe(false);
+    expect(hasGaps("2026-02-01T00:00:00.000Z")).toBe(true);
   });
 });
 

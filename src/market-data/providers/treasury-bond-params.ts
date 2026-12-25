@@ -3,10 +3,11 @@ import type { BondParamsInput } from "@/domain/valuation/position-valuator";
 // Resolves the full issue parameters of a retail treasury bond from its own
 // emission letter on obligacjeskarbowe.pl. The bond code (e.g. "EDO0736") is a
 // deterministic key: family → catalogue slug, and the "MMYY" suffix → maturity
-// month/year, from which the issue date follows by the family's tenor. This
-// mirrors the native ObligacjeSkarboweFetcher, but with the CURRENT catalogue
-// slugs ("obligacje-10-letnie-edo") — the native table still uses the retired
-// spelled-out slugs ("obligacje-dziesiecioletnie-edo") and 404s.
+// month/year, from which the issue date follows by the family's tenor.
+//
+// Since the 2026-12 site rebuild each family has one offer page, showing only
+// the series on sale this month. Letters of earlier series are PDF-only, so
+// those codes resolve to null.
 
 /**
  * The structural shape of each retail bond family is fixed by regulation and
@@ -30,7 +31,7 @@ type BondFamilySpec = {
 
 const BOND_FAMILIES: Record<string, BondFamilySpec> = {
   OTS: { slug: "obligacje-3-miesieczne-ots", tenorMonths: 3, subsequentBase: "stałe", capitalization: "brak", interestPayment: "przy wykupie" },
-  ROR: { slug: "obligacje-roczne-ror", tenorMonths: 12, subsequentBase: "stopa referencyjna NBP", capitalization: "brak", interestPayment: "co miesiąc" },
+  ROR: { slug: "obligacje-1-roczne-ror", tenorMonths: 12, subsequentBase: "stopa referencyjna NBP", capitalization: "brak", interestPayment: "co miesiąc" },
   DOR: { slug: "obligacje-2-letnie-dor", tenorMonths: 24, subsequentBase: "stopa referencyjna NBP", capitalization: "brak", interestPayment: "co miesiąc" },
   TOS: { slug: "obligacje-3-letnie-tos", tenorMonths: 36, subsequentBase: "stałe", capitalization: "roczna", interestPayment: "przy wykupie" },
   COI: { slug: "obligacje-4-letnie-coi", tenorMonths: 48, subsequentBase: "inflacja", capitalization: "brak", interestPayment: "co rok" },
@@ -39,7 +40,7 @@ const BOND_FAMILIES: Record<string, BondFamilySpec> = {
   ROD: { slug: "obligacje-12-letnie-rod", tenorMonths: 144, subsequentBase: "inflacja", capitalization: "roczna", interestPayment: "przy wykupie" },
 };
 
-const CATALOGUE_BASE = "https://www.obligacjeskarbowe.pl/oferta-obligacji";
+const SITE_BASE = "https://www.obligacjeskarbowe.pl";
 
 export type DecomposedBondCode = {
   family: string;
@@ -61,12 +62,11 @@ export function decomposeBondCode(code: string): DecomposedBondCode | null {
   return { family, maturityMonth: month, maturityYear: year };
 }
 
-/** Deep-link to a specific series' emission letter, or null if the code is not
+/** Link to a specific series' emission letter, or null if the code is not
  * a recognised retail family. */
 export function bondCatalogueUrl(code: string): string | null {
-  const parts = decomposeBondCode(code);
-  if (!parts) return null;
-  return `${CATALOGUE_BASE}/${BOND_FAMILIES[parts.family].slug}/${code.trim().toLowerCase()}/`;
+  if (!decomposeBondCode(code)) return null;
+  return `${SITE_BASE}/listy-emisyjne?id=${code.trim().toLowerCase()}`;
 }
 
 function isoDate(year: number, monthIndex0: number, day: number): string {
@@ -109,17 +109,49 @@ function earlyFee(text: string, issueYearMonth: number): number | null {
   return uniqueFee(text, new RegExp(fee, "gi"));
 }
 
+type OfferSections = { offers: string[][]; feeSections: string[] };
+
+/** Offer tables and fee sections from the page's Next.js payload, or null when
+ * the document carries none. */
+function nextPageSections(html: string): OfferSections | null {
+  const payload = /<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/.exec(html)?.[1];
+  if (!payload) return null;
+  const sections: OfferSections = { offers: [], feeSections: [] };
+  JSON.parse(payload, (_key, node) => {
+    if (typeof node?.content !== "string") return node;
+    if (node.type === "accordion_position" && node.title === "Wcześniejsze zakończenie oszczędzania") {
+      sections.feeSections.push(node.content);
+    } else if (node.type === "wysiwyg") {
+      const rows = captures(node.content, /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)
+        .map(row => captures(row, /<td\b[^>]*>([\s\S]*?)<\/td>/gi).map(stripHtml))
+        .filter(cells => cells.length === 2)
+        .map(([label, value]) => `${label.replace(/:$/, "")}: ${value}`);
+      if (rows.some(row => /^seria:/i.test(row))) sections.offers.push(rows);
+    }
+    return node;
+  });
+  return sections;
+}
+
+function legacyPageSections(html: string): OfferSections {
+  const clean = html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ");
+  const allOffers = captures(clean, /<ul\b[^>]*class=["'][^"']*\bproduct-details__list\b[^"']*["'][^>]*>([\s\S]*?)<\/ul>/gi);
+  return {
+    offers: allOffers.map(offer => captures(offer, /<li\b[^>]*>([\s\S]*?)<\/li>/gi).map(stripHtml))
+      .filter(fields => fields.some(field => /^seria:/i.test(field))),
+    feeSections: captures(clean, /id=["']wczesniejsze-zakonczenie-oszczedzania["'][^>]*>[\s\S]*?<div\b[^>]*class=["'][^"']*accordions__content-inner[^"']*["'][^>]*>([\s\S]*?<\/p>)/gi),
+  };
+}
+
 /** Fail closed: the issue, required rates and applicable fee must be explicit.
  * Marketing and worked examples outside the offer cannot supply these fields. */
 export function parseBondEmissionLetter(html: string, code: string): BondParamsInput | null {
   const parts = decomposeBondCode(code);
   if (!parts) return null;
   const spec = BOND_FAMILIES[parts.family];
-  const clean = html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ");
-  const allOffers = captures(clean, /<ul\b[^>]*class=["'][^"']*\bproduct-details__list\b[^"']*["'][^>]*>([\s\S]*?)<\/ul>/gi);
-  const offers = allOffers.filter(offer => captures(offer, /<li\b[^>]*>([\s\S]*?)<\/li>/gi).map(stripHtml).some(field => /^seria:/i.test(field)));
+  const { offers, feeSections } = nextPageSections(html) ?? legacyPageSections(html);
   if (offers.length !== 1) return null;
-  const fields = captures(offers[0], /<li\b[^>]*>([\s\S]*?)<\/li>/gi).map(stripHtml);
+  const fields = offers[0];
   const series = fields.filter(field => /^seria:/i.test(field));
   if (series.length !== 1 || !new RegExp(`^Seria:\\s*${code.trim().toUpperCase()}(?:\\s|$)`, "i").test(series[0])) return null;
   const rates = fields.filter(field => /^oprocentowanie:/i.test(field));
@@ -144,7 +176,6 @@ export function parseBondEmissionLetter(html: string, code: string): BondParamsI
   // Alternatives in the later-period formula may omit a repeated label.
   const laterPeriods = rateText.slice(head.length);
   if (captures(laterPeriods, /([0-9]+(?:[.,][0-9]+)?)\s*%/g).some(value => Number(value.replace(",", ".")) !== marginOverBase)) return null;
-  const feeSections = captures(clean, /id=["']wczesniejsze-zakonczenie-oszczedzania["'][^>]*>[\s\S]*?<div\b[^>]*class=["'][^"']*accordions__content-inner[^"']*["'][^>]*>([\s\S]*?<\/p>)/gi);
   if (feeSections.length !== 1) return null;
   const maturityDate = new Date(isoDate(parts.maturityYear, parts.maturityMonth - 1, 1));
   const issueDate = new Date(isoDate(parts.maturityYear, parts.maturityMonth - 1 - spec.tenorMonths, 1));
@@ -158,11 +189,12 @@ export function parseBondEmissionLetter(html: string, code: string): BondParamsI
 }
 
 export async function fetchTreasuryBondParams(code: string): Promise<BondParamsInput | null> {
-  const url = bondCatalogueUrl(code);
-  if (!url) return null;
-  const response = await fetch(url, {
+  const parts = decomposeBondCode(code);
+  if (!parts) return null;
+  const response = await fetch(`${SITE_BASE}/oferta/${BOND_FAMILIES[parts.family].slug}`, {
     headers: { accept: "text/html,application/xhtml+xml", "user-agent": "Mozilla/5.0 (compatible; ZeccaWeb/1.0)" },
-    next: { revalidate: 24 * 60 * 60 },
+    // The page is shared by consecutive series, so a stale copy would hide a new one.
+    cache: "no-store",
   });
   if (!response.ok) return null;
   return parseBondEmissionLetter(await response.text(), code);

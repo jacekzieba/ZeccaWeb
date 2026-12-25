@@ -1,4 +1,5 @@
-import { z, ZodError } from "zod";
+import { ZodError } from "zod";
+import { z } from "@/lib/zod";
 import { decryptJsonPayload } from "@/sync/encryption/aes-gcm";
 import { bytesToBase64, utf8ToBytes } from "@/sync/encryption/base64";
 import {
