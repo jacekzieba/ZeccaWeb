@@ -1,6 +1,6 @@
 import { warsawCalendarDay } from "@/lib/calendar-date";
 import { lowercaseUuids } from "@/sync/records/encrypted-records";
-import { z } from "zod";
+import { z } from "@/lib/zod";
 import { kindToAssetClass } from "@/domain/allocation/asset-class";
 import { findOversells } from "@/domain/ledger/oversell";
 import { ASSET_CLASSES } from "@/features/portfolios/asset-classes";
