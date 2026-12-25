@@ -21,6 +21,9 @@ env:
   # Supabase istniały. Wartości zastępcze — żadnych sekretów w CI.
   NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
   NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-dummy-anon-key
+  # Granice dnia liczymy w strefie urządzenia, a obligacje według dnia w Polsce.
+  # Runner działa w UTC, więc testy ustawiamy w strefie użytkowników.
+  TZ: Europe/Warsaw
 
 jobs:
   unit:
@@ -44,7 +47,8 @@ jobs:
     # W next dev CSP jest tylko Report-Only, więc e2e nie widzą wymuszonej
     # polityki. Usunięcie `dynamic = "force-dynamic"` albo nonce psułoby
     # hydratację na produkcji, a reszta CI by tego nie zauważyła.
-    runs-on: ubuntu-latest
+    # Playwright 1.60 nie obsługuje ubuntu-26.04 (obecne ubuntu-latest).
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -65,7 +69,8 @@ jobs:
 
   e2e:
     name: e2e (fake-sync, scenariusz certyfikacyjny i strony publiczne)
-    runs-on: ubuntu-latest
+    # Playwright 1.60 nie obsługuje ubuntu-26.04 (obecne ubuntu-latest).
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
