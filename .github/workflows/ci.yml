@@ -59,8 +59,16 @@ jobs:
       - run: npm ci
       - name: Przeglądarka
         run: npx playwright install --with-deps chromium
+      # Google Fonts odsyła czasem adres czcionki bez rozszerzenia i next/font
+      # przerywa build. Ponowienie pobiera czcionki od nowa.
       - name: Build produkcyjny
-        run: npm run build
+        run: |
+          for proba in 1 2 3; do
+            npm run build && exit 0
+            echo "::warning::Build nieudany (próba $proba z 3)"
+            sleep 15
+          done
+          exit 1
       - name: Sprawdzenie CSP
         run: |
           npx next start -p 3200 &

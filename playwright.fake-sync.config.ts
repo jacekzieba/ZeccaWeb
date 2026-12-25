@@ -7,6 +7,8 @@ export default defineConfig({
   // intermittent failures; serialize to keep the suite deterministic.
   fullyParallel: false,
   workers: 1,
+  // Na wolnym runnerze pulpit z `next dev` potrafi rysować się dłużej niż 5 s.
+  expect: { timeout: 15_000 },
   webServer: {
     command: "NEXT_PUBLIC_FAKE_SYNC=1 npm run dev -- --port 3101",
     url: "http://127.0.0.1:3101/api/health",

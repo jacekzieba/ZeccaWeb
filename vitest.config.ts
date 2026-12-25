@@ -7,6 +7,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    // Testy losowych ksiąg liczą się z pokryciem na wolnym runnerze 5–9 s.
+    testTimeout: 20_000,
     include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],
     // Pokrycie liczymy tam, gdzie liczy się poprawność liczb: silniki wyceny i metryk,
     // importery i zapis/odczyt rekordów synchronizacji. Komponenty React sprawdzają
