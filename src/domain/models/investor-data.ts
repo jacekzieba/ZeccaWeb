@@ -130,6 +130,8 @@ export type SnapshotDiagnosticCode =
   | "price-missing"
   | "fx-missing"
   | "bond-missing-macro"
+  | "bond-estimated-coupon"
+  | "bond-missing-coupon"
   | "record-skipped"
   | "transaction-incomplete"
   | "oversell";

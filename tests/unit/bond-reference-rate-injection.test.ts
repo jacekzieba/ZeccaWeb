@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildInvestorDataSnapshot } from "@/sync/records/investor-snapshot";
+import { buildInvestorDataSnapshot, buildPortfolioValuation } from "@/sync/records/investor-snapshot";
 import type { RecordType } from "@/domain/models/investor-data";
 import type { DecryptedRecord } from "@/sync/records/encrypted-records";
 import { makeRecord } from "./helpers/records";
@@ -66,21 +66,23 @@ const records: DecryptedRecord[] = [
 
 describe("buildInvestorDataSnapshot threads injected NBP rates to bond valuation", () => {
   it("uses the injected series instead of the hardcoded fallback", () => {
-    const snapshot = buildInvestorDataSnapshot(records, {
+    const options = {
       asOf: new Date("2026-03-20T00:00:00.000Z"),
       referenceRates: [
         { date: new Date("2025-12-04T00:00:00.000Z"), rate: 2.0 },
       ],
-    });
-
-    expect(snapshot.portfolios[0].value).toBe(100.03);
+    };
+    expect(buildPortfolioValuation(records, accountID, options).holdingsValue).toBe(100.03);
+    // Net coupons: 0.48 - 0.10 in February and 0.17 - 0.04 in March.
+    expect(buildInvestorDataSnapshot(records, options).portfolios[0].value).toBeCloseTo(100.54, 2);
   });
 
   it("uses the native fallback table when no series is injected", () => {
-    const snapshot = buildInvestorDataSnapshot(records, {
+    const options = {
       asOf: new Date("2026-03-20T00:00:00.000Z"),
-    });
-
-    expect(snapshot.portfolios[0].value).toBe(100.05);
+    };
+    expect(buildPortfolioValuation(records, accountID, options).holdingsValue).toBe(100.05);
+    // March uses 4%: 0.33 - 0.07, in addition to February's 0.38.
+    expect(buildInvestorDataSnapshot(records, options).portfolios[0].value).toBeCloseTo(100.69, 2);
   });
 });

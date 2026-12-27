@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   bondCatalogueUrl,
+  fetchTreasuryBondParams,
   decomposeBondCode,
   parseBondEmissionLetter,
 } from "@/market-data/providers/treasury-bond-params";
@@ -156,4 +157,34 @@ describe("parseBondEmissionLetter on the 2026-12 offer page", () => {
   it("returns null when the page has no offer data", () => {
     expect(parseBondEmissionLetter("<html><body>404</body></html>", "ROD1238")).toBeNull();
   });
+});
+
+it("reads the exact archived MF row and rejects a different issue or duplicate", async () => {
+  const coi = "<tr><td>COI0129<br>4-letnie</td><td>100 zł</td><td>Zmienne (stopa inflacji + 1,50%);<br>6,30% w pierwszym okresie odsetkowym</td></tr>";
+  let html = coi + "<tr><td>TOS0825</td><td>100 zł</td><td>Stałe: 6,50% w skali roku</td></tr>";
+  vi.stubGlobal("fetch", async (url: string) => new Response(url.startsWith("https://www.gov.pl/") ? html : "archiwum"));
+  try {
+    expect(await fetchTreasuryBondParams("COI0129")).toMatchObject({
+      firstPeriodRate: 6.3, marginOverBase: 1.5, earlyRedemptionFee: 2,
+      sourceURL: expect.stringContaining("w-styczniu-2025-roku"),
+    });
+    expect(await fetchTreasuryBondParams("TOS0825")).toMatchObject({ firstPeriodRate: 6.5, earlyRedemptionFee: 0.7 });
+    expect(await fetchTreasuryBondParams("COI0229")).toBeNull();
+    html = html.replace("6,50%", "105,99%");
+    expect(await fetchTreasuryBondParams("TOS0825")).toBeNull();
+    html += coi;
+    expect(await fetchTreasuryBondParams("COI0129")).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([404, 200])("reads the short July archive URL after a %i page without a table", async (status) => {
+  const html = "<tr><td>ROR0727 roczne</td><td>100 zł</td><td>Zmienne (stopa referencyjna NBP + 0,00%); 4,00% w pierwszym okresie odsetkowym</td></tr>";
+  vi.stubGlobal("fetch", async (url: string) => url.endsWith("-w-lipcu-2026") ? new Response(html) : new Response("<title>Portal Gov.pl</title>", { status }));
+  try {
+    expect(await fetchTreasuryBondParams("ROR0727")).toMatchObject({ firstPeriodRate: 4, marginOverBase: 0, earlyRedemptionFee: 0.5 });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

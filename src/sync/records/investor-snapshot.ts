@@ -39,6 +39,9 @@ import {
   type CashflowPoint,
 } from "@/domain/metrics/portfolio-metrics";
 import {
+  hasMissingTreasuryCoupon,
+  treasuryCouponPeriods,
+  treasuryCouponCents,
   treasuryBondMacroGaps,
   valueCashBalances,
   valueInstrumentPosition,
@@ -295,6 +298,7 @@ const settingsPayloadSchema = z.object({
 type AccountPayload = z.infer<typeof accountPayloadSchema>;
 type AssetPayload = z.infer<typeof assetPayloadSchema>;
 type TransactionPayload = z.infer<typeof transactionPayloadSchema> & {
+  estimatedCoupon?: boolean;
   /** Kurs do PLN z historii NBP z dnia transakcji, wyliczony przy wczytaniu dla
    * transakcji w walucie obcej BEZ własnego `fxRateToBase`. Nie pochodzi z
    * synchronizacji. Używany wyłącznie do przepływów (wpłaty/wypłaty, XIRR, TWR)
@@ -310,6 +314,8 @@ type Ledger = {
   positions: Map<string, number>;
   cashBalances: Map<string, number>;
   openLots: Map<string, OpenLot[]>;
+  couponDays: Map<string, number[]>;
+  estimatedCoupons: Set<string>;
 };
 
 type OpenLot = {
@@ -582,6 +588,9 @@ function collectDiagnostics(
       asOf,
     );
 
+    for (const id of ledger.estimatedCoupons) {
+      diagnostics.push({ code: "bond-estimated-coupon", severity: "info", context: assetsByID.get(id)?.symbol || id });
+    }
     for (const [instrumentID, quantity] of ledger.positions) {
       if (quantity <= 0) continue;
       const asset = assetsByID.get(instrumentID);
@@ -607,9 +616,12 @@ function collectDiagnostics(
       if (
         assetInput?.kind === "treasuryBond" &&
         assetInput.bondParams &&
-        valuation.source === "treasuryBond" &&
-        !bondGap.has(instrumentID)
+        valuation.source === "treasuryBond"
       ) {
+        if (hasMissingTreasuryCoupon(assetInput.bondParams, lots, asOf, ledger.couponDays.get(instrumentID))) {
+          diagnostics.push({ code: "bond-missing-coupon", severity: "warning", context: label });
+        }
+        if (bondGap.has(instrumentID)) continue;
         const earliestPurchase = lots.reduce(
           (min, lot) => (lot.purchaseDate.getTime() < min.getTime() ? lot.purchaseDate : min),
           asOf,
@@ -1459,7 +1471,71 @@ function parseDataset(
     withHistoricalFxRate(transaction, dataset.fxRates),
   );
 
+  const coupons = estimatedBondCoupons(dataset, getAsOf(records, dataset, options));
+  if (coupons.length) {
+    dataset.transactions.push(...coupons);
+    dataset.transactions.sort((a, b) => toDate(a.date).getTime() - toDate(b.date).getTime());
+  }
   return dataset;
+}
+
+// Calculation only. A real interest history (PKO, manual or synced) owns
+// the cash for its portfolio and instrument. Never persist synthetic rows.
+function estimatedBondCoupons(dataset: ParsedDataset, asOf: Date): TransactionPayload[] {
+  const result: TransactionPayload[] = [];
+  const settings = [...dataset.settings].sort((a, b) =>
+    toDate(b.updatedAt ?? 0).getTime() - toDate(a.updatedAt ?? 0).getTime())[0];
+  const bonds = new Map(dataset.assets.filter(a => a.kind === "treasuryBond" && a.currency === "PLN")
+    .map(a => [a.id, toPositionAssetInput(a)?.bondParams]));
+  if (!bonds.size) return result;
+  const groups = new Map<string, TransactionPayload[]>();
+  for (const tx of dataset.transactions) {
+    if (!tx.instrumentID || !bonds.has(tx.instrumentID) || toDate(tx.date) > asOf) continue;
+    const key = tx.portfolioID + ":" + tx.instrumentID;
+    const group = groups.get(key) ?? [];
+    group.push(tx);
+    groups.set(key, group);
+  }
+  for (const entries of groups.values()) {
+    const { portfolioID, instrumentID } = entries[0];
+    const account = dataset.accounts.find(a => a.id === portfolioID);
+    if (!account || !instrumentID) continue;
+    const params = bonds.get(instrumentID);
+    if (!params || !["co rok", "co miesiąc"].includes(params.interestPayment)) continue;
+    if (entries.some(tx => tx.transactionType === "interest" || tx.transactionType === "bondCoupon")) continue;
+    const taxable = settings?.showBelkaTax !== false && !/^(ike|ikze)$/i.test(account.accountType?.trim() ?? "");
+    const schedule = new Map<number, Map<number, number>>();
+    for (const tx of entries) {
+      if (tx.transactionType !== "buy" && tx.transactionType !== "accountTransferIn") continue;
+      const purchases = tx.transferLots?.length ? tx.transferLots.map(lot => toDate(lot.acquisitionDate)) : [toDate(tx.date)];
+      for (const purchase of purchases) {
+        for (const period of treasuryCouponPeriods(params, purchase, asOf)) {
+          const cents = treasuryCouponCents(params, period, dataset.cpi, dataset.referenceRates);
+          if (cents == null || cents <= 0) continue;
+          const byPurchase = schedule.get(period.day) ?? new Map<number, number>();
+          byPurchase.set(purchase.getTime(), cents);
+          schedule.set(period.day, byPurchase);
+        }
+      }
+    }
+    const ledger = emptyLedger();
+    let index = 0;
+    for (const [day, amounts] of [...schedule].sort(([a], [b]) => a - b)) {
+      while (index < entries.length && warsawCalendarDay(toDate(entries[index].date)).getTime() < day) {
+        applyTransaction(ledger, entries[index++]);
+      }
+      const cents = (ledger.openLots.get(instrumentID) ?? []).reduce((sum, lot) =>
+        sum + lot.quantity * (amounts.get(lot.purchaseDate.getTime()) ?? 0), 0);
+      if (!Number.isSafeInteger(cents) || cents <= 0) continue;
+      result.push({
+        recordType: "transaction", id: `estimated:${portfolioID}:${instrumentID}:${day}`,
+        portfolioID, instrumentID, date: new Date(Math.min(day, asOf.getTime())).toISOString(),
+        transactionType: "bondCoupon", grossAmount: cents / 100, currency: "PLN", fees: 0,
+        taxes: taxable ? Math.ceil(cents * 19 / 100) / 100 : 0, estimatedCoupon: true,
+      });
+    }
+  }
+  return result;
 }
 
 function buildIncomeSummary(
@@ -1682,6 +1758,8 @@ function emptyLedger(): Ledger {
     positions: new Map(),
     cashBalances: new Map(),
     openLots: new Map(),
+    couponDays: new Map(),
+    estimatedCoupons: new Set(),
   };
 }
 
@@ -1774,6 +1852,12 @@ function applyTransaction(ledger: Ledger, transaction: TransactionPayload) {
     case "dividend":
     case "interest":
     case "bondCoupon":
+      if (type !== "dividend" && transaction.instrumentID && grossAmount > 0) {
+        if (transaction.estimatedCoupon) ledger.estimatedCoupons.add(transaction.instrumentID);
+        const days = ledger.couponDays.get(transaction.instrumentID) ?? [];
+        days.push(warsawCalendarDay(toDate(transaction.date)).getTime());
+        ledger.couponDays.set(transaction.instrumentID, days);
+      }
       addCash(ledger, currency, grossAmount - taxes);
       break;
     case "bondRedemption": {
@@ -1782,7 +1866,7 @@ function applyTransaction(ledger: Ledger, transaction: TransactionPayload) {
       addCash(
         ledger,
         currency,
-        (grossAmount - taxes) * lotCoverage(transaction.instrumentID, quantity, consumed),
+        (grossAmount - fees - taxes) * lotCoverage(transaction.instrumentID, quantity, consumed),
       );
       addPosition(ledger, transaction.instrumentID, -quantity);
       break;
@@ -1992,7 +2076,8 @@ function valuePortfolio(
   const positions: PortfolioValuation["positions"] = new Map();
   const reasons = new Set<string>();
   const sources: CalculationSource[] = [];
-  let quality: CalculationQuality = "fresh";
+  let quality: CalculationQuality = ledger.estimatedCoupons.size ? "estimated" : "fresh";
+  if (ledger.estimatedCoupons.size) reasons.add("estimatedCoupon");
   let valuationAsOf = asOf;
   let unavailable = 0;
   const severity = { fresh: 0, estimated: 1, stale: 2, partial: 3, unavailable: 4 };
@@ -2015,18 +2100,25 @@ function valuePortfolio(
     }
 
     const asset = assetsByID.get(instrumentID);
+    const input = toPositionAssetInput(asset);
+    const lots = ledger.openLots.get(instrumentID) ?? [];
     const valuation = valueInstrumentPosition(
       {
         instrumentID,
         quantity,
-        asset: toPositionAssetInput(asset),
-        lots: ledger.openLots.get(instrumentID) ?? [],
+        asset: input,
+        lots,
         dataset: valuationDataset,
         asOf,
         bondsUseFormula: options.bondsUseFormula,
       },
     );
     const marketValue = valuation.marketValue;
+    if (valuation.source === "treasuryBond" && input?.bondParams &&
+        hasMissingTreasuryCoupon(input.bondParams, lots, asOf, ledger.couponDays.get(instrumentID))) {
+      quality = "partial";
+      reasons.add("missingCoupon");
+    }
 
     const costBefore = costBasis;
     for (const reason of valuation.reasons) reasons.add(reason);
@@ -2658,6 +2750,7 @@ export function buildTransactionList(
   const assetsById = new Map(dataset.assets.map((a) => [a.id, a]));
 
   return dataset.transactions
+    .filter(tx => !tx.estimatedCoupon)
     .map((tx) => {
       const portfolio = accountsById.get(tx.portfolioID);
       const asset = tx.instrumentID ? assetsById.get(tx.instrumentID) : undefined;
@@ -2788,11 +2881,7 @@ export function buildInstrumentList(
 
   // Aggregate quantity held per instrument across all portfolios
   const quantityByInstrument = new Map<string, number>();
-  const aggregateLedger: Ledger = {
-    positions: new Map(),
-    cashBalances: new Map(),
-    openLots: new Map(),
-  };
+  const aggregateLedger = emptyLedger();
   const portfoliosByInstrument = new Map<string, Set<string>>();
 
   for (const account of dataset.accounts) {
