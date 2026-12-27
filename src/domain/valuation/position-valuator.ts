@@ -360,6 +360,52 @@ function lotSchedule(params: BondParamsInput, purchaseDay: Date) {
   return { startDay: purchaseDay, maturityDay: addMonths(purchaseDay, tenorMonths) };
 }
 
+/** Payment dates are anchored to the original purchase, including after February. */
+export function treasuryCouponPeriods(params: BondParamsInput, purchaseDate: Date, asOf: Date) {
+  const periods: { day: number; start: Date; index: number; months: number }[] = [];
+  if (params.interestPayment !== "co miesiąc" && params.interestPayment !== "co rok") return periods;
+  const months = params.interestPayment === "co miesiąc" ? 1 : 12;
+  const purchase = warsawCalendarDay(purchaseDate);
+  const { startDay, maturityDay } = lotSchedule(params, purchase);
+  const limit = Math.min(warsawCalendarDay(asOf).getTime(), maturityDay.getTime());
+  for (let index = 0; ; index++) {
+    const day = addMonths(startDay, (index + 1) * months).getTime();
+    if (!(day <= limit)) return periods;
+    if (day > purchase.getTime()) periods.push({ day, start: addMonths(startDay, index * months), index, months });
+  }
+}
+
+export function treasuryCouponCents(
+  params: BondParamsInput, period: ReturnType<typeof treasuryCouponPeriods>[number],
+  cpi?: CpiSeries, rates?: ReferenceRateSeries,
+): number | undefined {
+  if (!bondPeriodHasMacroData(params, period.index, period.start, cpi, rates)) return undefined;
+  const rate = bondPeriodRate(params, period.index, period.start, cpi, rates);
+  return Math.round(params.nominalValue * rate * period.months / 12);
+}
+
+export function hasMissingTreasuryCoupon(
+  params: BondParamsInput,
+  lots: readonly { purchaseDate: Date }[],
+  asOf: Date,
+  payments: readonly number[] = [],
+): boolean {
+  const due = new Set<number>();
+  for (const lot of lots) {
+    for (const period of treasuryCouponPeriods(params, lot.purchaseDate, asOf)) due.add(period.day);
+  }
+  if (!due.size) return false;
+  // An import can post after a weekend. Do not reuse one receipt for two dates.
+  const receipts = [...payments].sort((a, b) => a - b);
+  let index = 0;
+  for (const day of [...due].sort((a, b) => a - b)) {
+    while (index < receipts.length && receipts[index] < day) index++;
+    if (index >= receipts.length || receipts[index] - day > 7 * 86_400_000) return true;
+    index++;
+  }
+  return false;
+}
+
 /**
  * Whether any coupon period contributing to a bond's value up to `asOf` lacked
  * the macro reading it needed (CPI or NBP reference rate), so its rate fell back

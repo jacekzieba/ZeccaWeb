@@ -196,6 +196,47 @@ export async function fetchTreasuryBondParams(code: string): Promise<BondParamsI
     // The page is shared by consecutive series, so a stale copy would hide a new one.
     cache: "no-store",
   });
-  if (!response.ok) return null;
-  return parseBondEmissionLetter(await response.text(), code);
+  const current = response.ok ? parseBondEmissionLetter(await response.text(), code) : null;
+  if (current) return current;
+
+  const spec = BOND_FAMILIES[parts.family];
+  const maturityDate = new Date(isoDate(parts.maturityYear, parts.maturityMonth - 1, 1));
+  const issueDate = new Date(isoDate(parts.maturityYear, parts.maturityMonth - 1 - spec.tenorMonths, 1));
+  const months = ["w-styczniu", "w-lutym", "w-marcu", "w-kwietniu", "w-maju", "w-czerwcu",
+    "w-lipcu", "w-sierpniu", "we-wrzesniu", "w-pazdzierniku", "w-listopadzie", "w-grudniu"];
+  const month = issueDate.getUTCMonth();
+  const year = issueDate.getUTCFullYear();
+  let sourceURL = `https://www.gov.pl/web/finanse/podaz-skarbowych-papierow-wartosciowych-${months[month]}-${year}-roku`;
+  const archive = await fetch(sourceURL, { cache: "no-store" });
+  if (!archive.ok && archive.status !== 404) return null;
+  let html = await archive.text();
+  // Some missing "-roku" URLs redirect to the Gov.pl home page with HTTP 200.
+  if (archive.status === 404 || !/<tr\b/i.test(html)) {
+    sourceURL = sourceURL.slice(0, -"-roku".length);
+    const shorter = await fetch(sourceURL, { cache: "no-store" });
+    if (!shorter.ok) return null;
+    html = await shorter.text();
+  }
+  const rows = captures(html, /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)
+    .map(row => captures(row, /<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi).map(stripHtml))
+    .filter(cells => cells[0]?.split(" ")[0] === code.trim().toUpperCase());
+  if (rows.length !== 1 || rows[0].length !== 3) return null;
+  const text = rows[0][2];
+  const fixed = spec.subsequentBase === "stałe";
+  const base = spec.subsequentBase === "inflacja" ? "inflacji" : "referencyjna NBP";
+  const number = String.raw`\d{1,2}(?:[.,]\d{1,2})?\s*%`;
+  const pattern = fixed ? String.raw`^Stałe:\s*${number}\s*w skali roku[.]?$`
+    : String.raw`^Zmienne\s*\(stopa ${base}\s*\+\s*${number}\s*\)\s*;?\s*${number}\s*w pierwszym (?:rocznym |miesięcznym )?okresie odsetkowym[.]?$`;
+  if (!new RegExp(pattern, "i").test(text)) return null;
+  const rates = captures(text, /(\d{1,2}(?:[.,]\d{1,2})?)\s*%/g).map(value => Number(value.replace(",", ".")));
+  // obligacjeskarbowe.pl/slowniczek, „Opłata”
+  const newer = year * 100 + month + 1 >= 202409;
+  const fees: Record<string, number> = { OTS: 0, ROR: 0.50, DOR: 0.70, TOS: newer ? 1 : 0.70,
+    COI: newer ? 2 : 0.70, ROS: newer ? 2 : 0.70, EDO: newer ? 3 : 2, ROD: newer ? 3 : 2 };
+  return {
+    earlyRedemptionFee: fees[parts.family], issueDate, maturityDate, nominalValue: 100,
+    firstPeriodRate: rates[rates.length - 1], marginOverBase: rates[0],
+    subsequentBase: spec.subsequentBase, capitalization: spec.capitalization,
+    interestPayment: spec.interestPayment, parserVersion: BOND_PARSER_VERSION, sourceURL,
+  };
 }

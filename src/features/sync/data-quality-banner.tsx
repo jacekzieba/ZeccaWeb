@@ -23,6 +23,8 @@ export function DataQualityBanner({
   const priceMissing = join("price-missing");
   const fxMissing = join("fx-missing");
   const bondMissing = join("bond-missing-macro");
+  const couponEstimated = join("bond-estimated-coupon");
+  const couponMissing = join("bond-missing-coupon");
   const recordSkipped = join("record-skipped");
   const incomplete = join("transaction-incomplete");
   const oversold = join("oversell");
@@ -31,6 +33,8 @@ export function DataQualityBanner({
   if (priceMissing) lines.push(`Brak aktualnej ceny (pominięte w wartości): ${priceMissing}.`);
   if (fxMissing) lines.push(`Brak kursu waluty (liczone 1:1 do PLN): ${fxMissing}.`);
   if (bondMissing) lines.push(`Niepełne dane makro do wyceny obligacji (wynik przybliżony): ${bondMissing}.`);
+  if (couponEstimated) lines.push(`Saldo zawiera szacowane odsetki z obligacji ${couponEstimated}. Po imporcie zastąpią je wypłaty z rachunku.`);
+  if (couponMissing) lines.push(`Brakuje potwierdzenia wypłaty odsetek z obligacji ${couponMissing}. Sprawdź historię rachunku przed dodaniem wpisu.`);
   if (recordSkipped) lines.push(`Pominięto nieczytelne rekordy (${recordSkipped}) — zaktualizuj aplikację lub zgłoś problem.`);
   if (incomplete) lines.push(`Transakcje bez instrumentu, liczby jednostek lub ceny (${incomplete}) nie są wliczane do wyników — uzupełnij dane.`);
 

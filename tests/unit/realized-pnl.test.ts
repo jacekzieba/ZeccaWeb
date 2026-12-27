@@ -204,11 +204,12 @@ describe("realised P&L (FIFO)", () => {
         price: null,
         grossAmount: 1_200,
         currency: "PLN",
-        fees: 0,
-        taxes: 0,
+        fees: 7,
+        taxes: 13.80,
       }),
     ]);
 
+    expect(snapshot.totalValue).toBeCloseTo(10_179.20, 6);
     // Native guards `.bondRedemption` on instrumentID and quantity only — a
     // redemption is priced by its redemption amount, not a unit price.
     // 1 200 − (10 × 100) = 200

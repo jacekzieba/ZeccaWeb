@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildInvestorDataSnapshot, buildTransactionList } from "@/sync/records/investor-snapshot";
+import { buildInvestorDataSnapshot, buildPortfolioValuation, buildTransactionList } from "@/sync/records/investor-snapshot";
 import { buildParitySnapshot } from "@/sync/records/parity-snapshot";
 import { treasuryBondMacroGaps, type BondParamsInput } from "@/domain/valuation/position-valuator";
 import { makeRecord as record } from "./helpers/records";
@@ -8,6 +8,48 @@ const ACCOUNT = "11111111-1111-4111-8111-111111111111";
 const USD_ASSET = "22222222-2222-4222-8222-222222222222";
 
 describe("snapshot diagnostics", () => {
+  it("warns about a missing COI payment only after the lot anniversary, until import", () => {
+    const buyID = "33333333-3333-4333-8333-333333333339";
+    const paymentID = "44444444-4444-4444-8444-444444444449";
+    const common = { recordType: "transaction", portfolioID: ACCOUNT, instrumentID: USD_ASSET,
+      currency: "PLN", fees: 0, taxes: 0 };
+    const records = [
+      record("account", ACCOUNT, { recordType: "account", id: ACCOUNT, name: "Core", baseCurrency: "PLN" }),
+      record("asset", USD_ASSET, {
+        recordType: "asset", id: USD_ASSET, kind: "treasuryBond", symbol: "COI0129",
+        name: "COI0129", currency: "PLN", bondParams: {
+          series: "COI", fullCode: "COI0129", issueDate: "2025-01-01T00:00:00.000Z",
+          maturityDate: "2029-01-01T00:00:00.000Z", nominalValue: 100, firstPeriodRate: 6.3,
+          subsequentBase: "inflacja", marginOverBase: 1.5, capitalization: "brak", interestPayment: "co rok",
+        },
+      }),
+      record("transaction", buyID, { ...common, id: buyID, date: "2025-01-15T00:00:00.000Z",
+        transactionType: "buy", quantity: 100, price: 100, grossAmount: 10000 }),
+    ];
+    const due = { asOf: new Date("2026-01-15T12:00:00Z") };
+    const before = { asOf: new Date("2026-01-14T12:00:00Z") };
+    expect(buildPortfolioValuation(records, ACCOUNT, before).quality).toBe("fresh");
+    const estimated = buildPortfolioValuation(records, ACCOUNT, due);
+    expect(estimated.totalValue).toBeCloseTo(510.30, 2);
+    expect(estimated.quality).toBe("estimated");
+    expect(buildTransactionList(records, due)).toHaveLength(1);
+    expect(buildInvestorDataSnapshot(records, due).diagnostics).toContainEqual(
+      { code: "bond-estimated-coupon", context: "COI0129", severity: "info" },
+    );
+    const settings = record("settings", paymentID, { recordType: "settings", showBelkaTax: false });
+    expect(buildPortfolioValuation([...records, settings], ACCOUNT, due).totalValue).toBeCloseTo(630, 2);
+    const sale = record("transaction", paymentID, { ...common, id: paymentID,
+      date: "2025-11-15T00:00:00.000Z", transactionType: "sell", quantity: 97, price: 100, grossAmount: 9700 });
+    expect(buildPortfolioValuation([...records, sale], ACCOUNT, due).totalValue).toBeCloseTo(15.30, 2);
+    for (const transactionType of ["interest", "bondCoupon"]) {
+      const payment = record("transaction", paymentID, { ...common, id: paymentID,
+        date: "2026-01-15T00:00:00.000Z", transactionType, grossAmount: 630, taxes: 119.70 });
+      const paid = buildPortfolioValuation([...records, payment], ACCOUNT, due);
+      expect(paid.quality).toBe("fresh");
+      expect(paid.totalValue).toBeCloseTo(510.30, 2);
+    }
+  });
+
   it("flags a held foreign asset with no price and no FX rate", () => {
     const records = [
       record("account", ACCOUNT, { recordType: "account", id: ACCOUNT, name: "Core", baseCurrency: "PLN" }),
